@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-device-model: device model component model.
 //!
 //! Real implementation: models, events, validation, deterministic storage.
