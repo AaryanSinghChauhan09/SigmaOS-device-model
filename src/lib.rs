@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-device-model — hardware device model inspector.
 //!
 //! Reads DMI (/sys/class/dmi/id/*), device tree (/proc/device-tree
