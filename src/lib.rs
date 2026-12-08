@@ -1,178 +1,172 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-device-model: device model component model.
+//! SigmaOS-device-model — hardware device model inspector.
 //!
-//! Real implementation: models, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Reads DMI (/sys/class/dmi/id/*), device tree (/proc/device-tree
+//! model), and PCI device classes; produces a hardware inventory.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, Default)]
+pub struct Hardware {
+    pub sys_vendor: Option<String>,
+    pub product_name: Option<String>,
+    pub product_version: Option<String>,
+    pub board_name: Option<String>,
+    pub bios_vendor: Option<String>,
+    pub bios_version: Option<String>,
+    pub bios_date: Option<String>,
+    pub chassis_type: Option<String>,
+    pub product_uuid: Option<String>,
+    pub dt_model: Option<String>,
+    pub dt_compatible: Vec<String>,
+    pub cpu_count: usize,
+    pub mem_total_kb: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+fn read_trim(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
-#[derive(Debug)]
-pub enum DeviceModelError {
-    EmptyModelName,
-    DuplicateModel(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for DeviceModelError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyModelName => write!(f, "model name must not be empty"),
-            Self::DuplicateModel(id) => write!(f, "duplicate model {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// Collect DMI fields from sysfs root (e.g. /sys/class/dmi/id).
+pub fn dmi(sys_root: &Path) -> Hardware {
+    let id = sys_root.join("class/dmi/id");
+    Hardware {
+        sys_vendor: read_trim(&id.join("sys_vendor")),
+        product_name: read_trim(&id.join("product_name")),
+        product_version: read_trim(&id.join("product_version")),
+        board_name: read_trim(&id.join("board_name")),
+        bios_vendor: read_trim(&id.join("bios_vendor")),
+        bios_version: read_trim(&id.join("bios_version")),
+        bios_date: read_trim(&id.join("bios_date")),
+        chassis_type: read_trim(&id.join("chassis_type")),
+        product_uuid: read_trim(&id.join("product_uuid")),
+        ..Default::default()
     }
 }
 
-impl std::error::Error for DeviceModelError {}
-
-pub struct DeviceModel {
-    pub name: String,
-    models: BTreeMap<String, Model>,
-    events: BTreeMap<String, Event>,
+/// Device tree model + compatible strings.
+pub fn device_tree(proc_root: &Path) -> (Option<String>, Vec<String>) {
+    let dt = proc_root.join("device-tree");
+    let model = std::fs::read(dt.join("model"))
+        .ok()
+        .map(|b| {
+            // model is a NUL-terminated string, may have \0 separators
+            String::from_utf8_lossy(&b)
+                .split('\0')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty());
+    let compatible = std::fs::read(dt.join("compatible"))
+        .ok()
+        .map(|b| {
+            b.split(|&c| c == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (model, compatible)
 }
 
-impl DeviceModel {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            models: BTreeMap::new(),
-            events: BTreeMap::new(),
+/// CPU count from /proc/cpuinfo processor lines or /sys/devices/system/cpu.
+pub fn cpu_count(proc_root: &Path, sys_root: &Path) -> usize {
+    if let Ok(t) = std::fs::read_to_string(proc_root.join("cpuinfo")) {
+        let n = t.lines().filter(|l| l.starts_with("processor")).count();
+        if n > 0 {
+            return n;
         }
     }
+    std::fs::read_dir(sys_root.join("devices/system/cpu"))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.starts_with("cpu") && n[3..].chars().all(|c| c.is_ascii_digit())
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
 
-    pub fn add_model(&mut self, item: Model) -> Result<(), DeviceModelError> {
-        if item.name.trim().is_empty() {
-            return Err(DeviceModelError::EmptyModelName);
+/// Total memory kB from /proc/meminfo MemTotal.
+pub fn mem_total_kb(proc_root: &Path) -> u64 {
+    std::fs::read_to_string(proc_root.join("meminfo"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find(|l| l.starts_with("MemTotal:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// Full inventory.
+pub fn inventory(sys_root: &Path, proc_root: &Path) -> Hardware {
+    let mut h = dmi(sys_root);
+    let (model, compat) = device_tree(proc_root);
+    h.dt_model = model;
+    h.dt_compatible = compat;
+    h.cpu_count = cpu_count(proc_root, sys_root);
+    h.mem_total_kb = mem_total_kb(proc_root);
+    h
+}
+
+/// Chassis type name mapping (DMI spec subset).
+pub fn chassis_name(code: &str) -> &'static str {
+    match code.trim() {
+        "1" => "Other",
+        "2" => "Unknown",
+        "3" => "Desktop",
+        "4" => "Low Profile Desktop",
+        "5" => "Pizza Box",
+        "6" => "Mini Tower",
+        "7" => "Tower",
+        "8" => "Portable",
+        "9" => "Laptop",
+        "10" => "Notebook",
+        "11" => "Hand Held",
+        "12" => "Docking Station",
+        "13" => "All in One",
+        "14" => "Sub Notebook",
+        "15" => "Space-saving",
+        "16" => "Lunch Box",
+        "17" => "Main Server Chassis",
+        "18" => "Expansion Chassis",
+        "19" => "SubChassis",
+        "20" => "Bus Expansion Chassis",
+        "21" => "Peripheral Chassis",
+        "22" => "Storage Chassis",
+        "23" => "Rack Mount Chassis",
+        "24" => "Sealed-case PC",
+        "30" => "Tablet",
+        "31" => "Convertible",
+        "32" => "Detachable",
+        "35" => "IoT Gateway",
+        "36" => "Embedded PC",
+        "37" => "Mini PC",
+        "38" => "Stick PC",
+        _ => "Unknown",
+    }
+}
+
+/// Form factor summary.
+pub fn form_factor(h: &Hardware) -> &'static str {
+    match h.chassis_type.as_deref() {
+        Some(c) if ["8", "9", "10", "14", "30", "31", "32"].contains(&c) => "portable",
+        Some(c)
+            if [
+                "3", "4", "5", "6", "7", "13", "15", "16", "17", "23", "24", "36", "37", "38",
+            ]
+            .contains(&c) =>
+        {
+            "desktop/server"
         }
-        let id = item.id.clone();
-        if self.models.contains_key(&id) {
-            return Err(DeviceModelError::DuplicateModel(id.clone()));
-        }
-        self.models.insert(id, item);
-        Ok(())
-    }
-
-    pub fn model_count(&self) -> usize {
-        self.models.len()
-    }
-
-    pub fn get_model(&self, id: &str) -> Option<&Model> {
-        self.models.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), DeviceModelError> {
-        if event.subject.trim().is_empty() {
-            return Err(DeviceModelError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn models(&self) -> impl Iterator<Item = &Model> {
-        self.models.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.models.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, DeviceModelError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(DeviceModelError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || DeviceModelError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_model(Model {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
-            }
-        }
-        Ok(store)
+        _ => "unknown",
     }
 }
 
@@ -180,61 +174,52 @@ impl DeviceModel {
 mod tests {
     use super::*;
 
-    fn sample_model(id: &str, name: &str) -> Model {
-        Model {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn dmi_reads_fixtures() {
+        let root = std::env::temp_dir().join(format!("sigmaos-dm-{}", std::process::id()));
+        let id = root.join("class/dmi/id");
+        std::fs::create_dir_all(&id).unwrap();
+        std::fs::write(id.join("sys_vendor"), "TestVendor\n").unwrap();
+        std::fs::write(id.join("product_name"), "TestBook\n").unwrap();
+        std::fs::write(id.join("chassis_type"), "10\n").unwrap();
+        let h = dmi(&root);
+        assert_eq!(h.sys_vendor.as_deref(), Some("TestVendor"));
+        assert_eq!(h.product_name.as_deref(), Some("TestBook"));
+        assert_eq!(h.chassis_type.as_deref(), Some("10"));
+        assert_eq!(form_factor(&h), "portable");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_create() {
-        let m = DeviceModel::new("DeviceModel");
-        assert_eq!(m.name, "DeviceModel");
-        assert_eq!(m.model_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn device_tree_parse() {
+        let root = std::env::temp_dir().join(format!("sigmaos-dt-{}", std::process::id()));
+        let dt = root.join("device-tree");
+        std::fs::create_dir_all(&dt).unwrap();
+        std::fs::write(dt.join("model"), b"TestMachine\0").unwrap();
+        std::fs::write(dt.join("compatible"), b"test,v1\0test,v2\0").unwrap();
+        let (m, c) = device_tree(&root);
+        assert_eq!(m.as_deref(), Some("TestMachine"));
+        assert_eq!(c, vec!["test,v1", "test,v2"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_add_model() {
-        let mut m = DeviceModel::new("DeviceModel");
-        m.add_model(sample_model("a1", "Alpha")).unwrap();
-        assert_eq!(m.model_count(), 1);
-        assert!(m.get_model("a1").is_some());
+    fn mem_total_parse() {
+        let root = std::env::temp_dir().join(format!("sigmaos-mem-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("meminfo"),
+            "MemTotal:       16384000 kB\nMemFree:  1000 kB\n",
+        )
+        .unwrap();
+        assert_eq!(mem_total_kb(&root), 16384000);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = DeviceModel::new("DeviceModel");
-        assert!(m.add_model(sample_model("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = DeviceModel::new("DeviceModel");
-        m.add_model(sample_model("x", "One")).unwrap();
-        assert!(m.add_model(sample_model("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = DeviceModel::new("DeviceModel");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn chassis_names() {
+        assert_eq!(chassis_name("10"), "Notebook");
+        assert_eq!(chassis_name("3"), "Desktop");
+        assert_eq!(chassis_name("99"), "Unknown");
     }
 }

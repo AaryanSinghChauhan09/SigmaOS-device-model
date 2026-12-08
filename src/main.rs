@@ -1,164 +1,65 @@
-//! SigmaOS-device-model — CLI over the persistent model store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-hwmodel — hardware inventory CLI.
 //!
-//! Commands:
-//!   model add <id> <name> [kind] [detail]
-//!   model list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_DEVICE_MODEL_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/device-model.db`.
+//! Usage: sigmaos-hwmodel [json]
+//! Env SIGMAOS_SYS, SIGMAOS_PROC override roots.
 
-use std::path::PathBuf;
+use device_model as lib;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use device_model::{DeviceModel, Event, Model};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-device-model: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-device-model [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 model add <id> <name> [kind] [detail]\n\
-         \x20 model list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_DEVICE_MODEL_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/device-model.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/device-model.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("device-model.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && args[1] != "json" {
+        eprintln!("usage: sigmaos-hwmodel [json]");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match DeviceModel::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "model" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_model(Model {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.models() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("models: {}", store.model_count());
-            println!("events: {}", store.event_count());
+    let sys =
+        std::path::PathBuf::from(std::env::var("SIGMAOS_SYS").unwrap_or_else(|_| "/sys".into()));
+    let proc =
+        std::path::PathBuf::from(std::env::var("SIGMAOS_PROC").unwrap_or_else(|_| "/proc".into()));
+    let h = lib::inventory(&sys, &proc);
+    if args.get(1).map(String::as_str) == Some("json") {
+        println!("{{");
+        println!("  \"sys_vendor\": {:?},", h.sys_vendor);
+        println!("  \"product_name\": {:?},", h.product_name);
+        println!("  \"product_version\": {:?},", h.product_version);
+        println!("  \"board_name\": {:?},", h.board_name);
+        println!("  \"bios_vendor\": {:?},", h.bios_vendor);
+        println!("  \"bios_version\": {:?},", h.bios_version);
+        println!("  \"bios_date\": {:?},", h.bios_date);
+        println!("  \"chassis_type\": {:?},", h.chassis_type);
+        println!("  \"product_uuid\": {:?},", h.product_uuid);
+        println!("  \"dt_model\": {:?},", h.dt_model);
+        println!("  \"dt_compatible\": {:?},", h.dt_compatible);
+        println!("  \"cpu_count\": {},", h.cpu_count);
+        println!("  \"mem_total_kb\": {}", h.mem_total_kb);
+        println!("}}");
+    } else {
+        println!(
+            "system: {} {}",
+            h.sys_vendor.as_deref().unwrap_or("-"),
+            h.product_name.as_deref().unwrap_or("-")
+        );
+        println!("board: {}", h.board_name.as_deref().unwrap_or("-"));
+        println!(
+            "bios: {} {} ({})",
+            h.bios_vendor.as_deref().unwrap_or("-"),
+            h.bios_version.as_deref().unwrap_or("-"),
+            h.bios_date.as_deref().unwrap_or("-")
+        );
+        if let Some(c) = &h.chassis_type {
+            println!("chassis: {} ({})", lib::chassis_name(c), c);
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        if let Some(m) = &h.dt_model {
+            println!("device-tree: {m}");
         }
+        println!(
+            "cpus: {} memory: {} kB ({:.1} GiB)",
+            h.cpu_count,
+            h.mem_total_kb,
+            h.mem_total_kb as f64 / 1048576.0
+        );
+        println!("form factor: {}", lib::form_factor(&h));
     }
     ExitCode::SUCCESS
 }
