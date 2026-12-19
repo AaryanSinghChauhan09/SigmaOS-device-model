@@ -1,6 +1,6 @@
 ---
 name: sigmaos-device-model-maintenance
-description: Maintain SigmaOS-device-model (system): device model component
+description: "Maintain SigmaOS-device-model (system): device model component"
 ---
 
 # SigmaOS-device-model Maintenance & Parity Skill
