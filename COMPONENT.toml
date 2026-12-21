@@ -7,7 +7,7 @@ description = "hardware device model inspector"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-device-model"]
 depends_on = []
 
 [maturity]
