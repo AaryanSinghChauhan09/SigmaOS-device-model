@@ -3,7 +3,7 @@ name = "SigmaOS-device-model"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "device model component"
+description = "hardware device model inspector"
 upstream = []
 
 [contract]

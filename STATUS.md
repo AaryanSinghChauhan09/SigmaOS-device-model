@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** device model component
+- **Description:** hardware device model inspector
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-device-model` · Version `0.1.0` · Kind `kernel_subsystem` · Category `Kernel`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
