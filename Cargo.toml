@@ -3,7 +3,7 @@ name = "SigmaOS-device-model"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS device-model component - kernel_subsystem"
+description = "hardware device model inspector"
 
 [lib]
 name = "device_model"
