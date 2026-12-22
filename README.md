@@ -1,6 +1,6 @@
 # SigmaOS-device-model
 
-- **Description:** device model component
+- **Description:** hardware device model inspector
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~292 non-empty LOC
 - **Tests:** `tests/` present
