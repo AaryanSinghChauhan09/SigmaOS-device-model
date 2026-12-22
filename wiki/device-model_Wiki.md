@@ -4,7 +4,7 @@ device model component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-device-model`
 - **Maturity:** Implemented
 - **Language:** rust
 
